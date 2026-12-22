@@ -1,0 +1,24 @@
+# Codeex 更新通道
+
+[下载安卓版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 配套和安装说明](https://github.com/rickrocki/Codeex-Updates/releases/tag/v1.0) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
+
+Codeex 在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
+
+## 安卓更新
+
+手机打开「设置 → 应用更新」，使用默认仓库 `rickrocki/Codeex-Updates`。安装时保留旧版并确认 Android 的覆盖安装提示。应用会核对安装包大小、摘要、包名、版本和原证书。Windows 安装包独立维护。
+
+## 授权维护者发布
+
+1. 在[源码仓库](https://github.com/rickrocki/Codeex) 的 `main` 合并要发布的修改。检查实际差异、依赖、许可、使用的地址与构建脚本，复制最新提交的 40 位 SHA。
+2. 打开 [Actions → Codeex Android](https://github.com/rickrocki/Codeex-Updates/actions/workflows/android.yml)，点 **Run workflow**，选择 `main` 和 `check`。演练会校验线上版本、编译并检查下一版，在运行机之间仅传递构建号和未签名文件摘要。不会签名或发布。
+3. 具备分发授权后，再选 `release`。粘贴刚核对的源码 SHA，填写单行公开更新说明，勾选授权确认。工作流选取 Latest 的下一构建号，例如 612 对应 v1.0，613 对应 v1.1。无需改版本常量或手动打标签。
+4. 打开运行详情，检查来源、提交差异、版本、说明和待签包摘要。只有确认无误后才点 **Review deployments → codeex-signing → Approve and deploy**。两名受信维护者中任意一位可完成。请拒绝来源不明或意外的请求。
+5. 发布任务再次验签，生成 `codeex-update.json`，创建全新草稿，核对 APK 与清单的大小和 SHA-256 后设置为 Latest。查看 [Release](https://github.com/rickrocki/Codeex-Updates/releases) 及手机更新页，在保留配对的测试设备上验证覆盖安装。
+
+### 异常处理与保护
+
+- 如果源码、发布工具、Latest 或标签变动，先检查差异，再重新点 **Run workflow**。旧运行的 **Re-run jobs** 不允许签名。出现草稿时先核对上传结果，保留已发布标签和原附件。修复已发布的版本须递增构建号。
+- 本仓库的受保护 `main` 保存发布工具和工作流。只有管理员可以变更该分支。普通构建只用读取权限，签名任务单独使用受保护环境，发布任务单独使用本次运行有效的写权限。工作流固定依赖版本，不在签名机上执行客户端脚本。
+- 正式模式的中间 APK 在公开仓库的 Actions 中短期保留一天。仅在准许分发时使用。审批即授权将该次构建签成现有安装会信任的更新。签名验证不能替代源码审核。
+- 如需撤销维护权限，请同时移除两个仓库的协作者、环境审核人和工作流中的授权身份，取消待审批的运行。若怀疑密钥泄露，立即停用流程并联系项目所有者。不要自行更换证书。

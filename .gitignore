@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.apk
+*.jks
+*.keystore
+*.p12
+*.dpapi
+*.pem
+*.key
+*.aesgcm
+*.bin
+.env*
+sdk/
+*.zip
+check.txt
+codeex-update.json
