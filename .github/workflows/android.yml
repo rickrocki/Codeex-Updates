@@ -1,0 +1,186 @@
+name: Codeex Android
+run-name: Codeex Android · ${{ inputs.mode }} · ${{ github.actor }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check 仅演练，release 经批准后签名并公开发布'
+        required: true
+        type: choice
+        options: [check, release]
+        default: check
+      source:
+        description: '已审核的 Codeex main 完整提交 SHA（正式发布必填）'
+        required: false
+        type: string
+      notes:
+        description: '公开更新说明（正式发布必填，请勿填写个人信息）'
+        required: false
+        type: string
+      distribution:
+        description: '我已核对本次源码、公开说明和分发授权，同意正式发布'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+concurrency:
+  group: codeex-android-channel
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode }}
+  REQUESTED_SHA: ${{ inputs.source }}
+  NOTES: ${{ inputs.notes }}
+  DISTRIBUTION: ${{ inputs.distribution && 'true' || 'false' }}
+
+jobs:
+  plan:
+    name: Verify latest APK and source revision
+    if: >-
+      github.repository_id == '1506479516' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 &&
+      (github.actor_id == '142202979' || github.actor_id == '53005519')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      code: ${{ steps.plan.outputs.code }}
+    steps:
+      - &trusted
+        name: Check out protected release tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &sdk
+        name: Verify Android Build Tools 37
+        run: python3 -I -B release/run.py sdk
+      - name: Test release safeguards
+        run: python3 -I -B release/test_channel.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B release/run.py plan
+
+  build:
+    name: Compile unsigned Android client
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *trusted
+      - *sdk
+      - name: Check out the pinned public client
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: rickrocki/Codeex
+          ref: ${{ needs.plan.outputs.sha }}
+          path: client
+          persist-credentials: false
+      - name: Compile and validate without signing credentials
+        env:
+          BUILD_CODE: ${{ needs.plan.outputs.code }}
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C client rev-parse HEAD)" = "$SOURCE_SHA"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          python3 -m venv "$RUNNER_TEMP/build-venv"
+          source "$RUNNER_TEMP/build-venv/bin/activate"
+          python3 -m pip install --only-binary=:all: --no-cache-dir 'Pillow==12.2.0'
+          python3 -I -B release/run.py build
+      - id: upload
+        name: Hand off unsigned APK or check receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.mode == 'release' && 'codeex-unsigned' || 'codeex-check' }}
+          path: ${{ inputs.mode == 'release' && 'unsigned.apk' || 'check.txt' }}
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  inspect:
+    name: Verify handoff on a clean runner
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: &inspect_permissions
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.inspect.outputs.digest }}
+    steps:
+      - *trusted
+      - *sdk
+      - id: inspect
+        env: &unsigned
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+          BUILD_CODE: ${{ needs.plan.outputs.code }}
+        run: python3 -I -B release/run.py inspect
+
+  sign:
+    name: Approve and sign build ${{ needs.plan.outputs.code }}
+    needs: [plan, build, inspect]
+    if: >-
+      inputs.mode == 'release' && inputs.distribution && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && needs.inspect.outputs.digest != ''
+    environment:
+      name: codeex-signing
+      url: https://github.com/rickrocki/Codeex/commit/${{ needs.plan.outputs.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: *inspect_permissions
+    env:
+      BUILD_CODE: ${{ needs.plan.outputs.code }}
+      APPROVED_DIGEST: ${{ needs.inspect.outputs.digest }}
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - *trusted
+      - *sdk
+      - name: Recheck approved input and channel state
+        env: *unsigned
+        run: python3 -I -B release/run.py receive
+      - name: Sign with the original Android identity
+        env:
+          STORE_B64: ${{ secrets.CODEEX_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.CODEEX_KEYSTORE_PASSWORD }}
+        run: python3 -I -B release/run.py sign
+      - id: verify
+        name: Verify package, version, v2 and v3 certificate
+        run: python3 -I -B release/run.py verify
+      - id: upload
+        name: Hand off the verified signed APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codeex-signed
+          path: signed.apk
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Verify draft and publish Latest
+    needs: [plan, sign]
+    if: inputs.mode == 'release' && inputs.distribution && needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - *trusted
+      - *sdk
+      - name: Publish a new APK and codeex-update.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.sign.outputs.artifact }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.digest }}
+          BUILD_CODE: ${{ needs.plan.outputs.code }}
+        run: python3 -I -B release/run.py publish
