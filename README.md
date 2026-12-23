@@ -1,6 +1,6 @@
 # Codeex 更新通道
 
-[下载安卓版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 配套和安装说明](https://github.com/rickrocki/Codeex-Updates/releases/tag/v1.0) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
+[下载安卓版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows v1.4 配套和安装说明](https://github.com/rickrocki/Codeex-Updates/releases/tag/windows-v1.4) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
 
 Codeex 在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
 
