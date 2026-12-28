@@ -1,8 +1,10 @@
-# Codeex 更新通道
+# Pilot 更新通道
 
-[下载安卓版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 最新配套和安装说明](https://github.com/rickrocki/Codeex/blob/main/docs/windows-distribution.md) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
+[下载安卓 APK](https://github.com/rickrocki/Codeex-Updates/releases/download/v2.1/Codeex-Pilot-v2.1.apk) · [安卓最新版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 最新配套和安装说明](https://github.com/rickrocki/Codeex/blob/main/docs/windows-distribution.md) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
 
-Codeex 在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
+Pilot（原 Codeex）在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
+
+安卓 APK 和 Windows 兼容更新包保留 Codeex 文件名前缀。手动安装 Windows 版请选 Pilot 开头的 EXE。
 
 ## 安卓更新
 
@@ -12,7 +14,7 @@ Codeex 在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载�
 
 1. 在[源码仓库](https://github.com/rickrocki/Codeex) 的 `main` 合并要发布的修改。检查实际差异、依赖、许可、使用的地址与构建脚本，复制最新提交的 40 位 SHA。
 2. 打开 [Actions → Codeex Android](https://github.com/rickrocki/Codeex-Updates/actions/workflows/android.yml)，点 **Run workflow**，选择 `main` 和 `check`。演练会校验线上版本、编译并检查下一版，在运行机之间仅传递构建号和未签名文件摘要。不会签名或发布。
-3. 具备分发授权后，再选 `release`。粘贴刚核对的源码 SHA，填写单行公开更新说明，勾选授权确认。工作流选取 Latest 的下一构建号，例如 612 对应 v1.0，613 对应 v1.1。无需改版本常量或手动打标签。
+3. 具备分发授权后，再选 `release`。粘贴刚核对的源码 SHA，填写单行公开更新说明，勾选授权确认。工作流选取 Latest 的下一构建号，例如 612 对应 v1.0，622 对应 v1.10，623 对应 v2.0。无需改版本常量或手动打标签。
 4. 打开运行详情，检查来源、提交差异、版本、说明和待签包摘要。只有确认无误后才点 **Review deployments → codeex-signing → Approve and deploy**。两名受信维护者中任意一位可完成。请拒绝来源不明或意外的请求。
 5. 发布任务再次验签，生成 `codeex-update.json`，创建全新草稿，核对 APK 与清单的大小和 SHA-256 后设置为 Latest。查看 [Release](https://github.com/rickrocki/Codeex-Updates/releases) 及手机更新页，在保留配对的测试设备上验证覆盖安装。
 
