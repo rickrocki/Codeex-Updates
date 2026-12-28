@@ -167,7 +167,7 @@ def publish(path, code, commit, notes):
     with feed.open("xb") as f:
         f.write(manifest(package, code, notes))
     text = (f"{notes}\n\nAndroid {tag} · {code} · [源码提交](https://github.com/{SOURCE}/commit/{commit})\n\n"
-            f"[Windows 配套与安装说明]({URL}/tag/windows-v2.0)\n\nAPK SHA-256 \x60{sha(package)}\x60")
+            f"[Windows 配套与安装说明]({URL}/tag/windows-v2.1)\n\nAPK SHA-256 \x60{sha(package)}\x60")
     api_path = f"repos/{REPO}/releases"
     data = dict(tag_name=tag, target_commitish=os.environ["GITHUB_SHA"], name=f"{android.app_name(code)} {tag}",
                 draft=True, prerelease=False, body=text)

@@ -1,8 +1,8 @@
 # Pilot 更新通道
 
-[下载安卓 APK](https://github.com/rickrocki/Codeex-Updates/releases/download/v2.0/Codeex-Pilot-v2.0.apk) · [下载 Windows x64 安装包](https://github.com/rickrocki/Codeex-Updates/releases/download/windows-v2.0/Pilot-Windows-v2.0-x64.exe) · [查看源码](https://github.com/rickrocki/Codeex/tree/v2.0)
+[下载安卓 APK](https://github.com/rickrocki/Codeex-Updates/releases/download/v2.1/Codeex-Pilot-v2.1.apk) · [下载 Windows x64 安装包](https://github.com/rickrocki/Codeex-Updates/releases/download/windows-v2.1/Pilot-Windows-v2.1-x64.exe) · [查看源码](https://github.com/rickrocki/Codeex/tree/v2.1)
 
-[安卓最新版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 安装与配对说明](https://github.com/rickrocki/Codeex-Updates/releases/tag/windows-v2.0)
+[安卓最新版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 安装与配对说明](https://github.com/rickrocki/Codeex-Updates/releases/tag/windows-v2.1)
 
 Pilot（原 Codeex）在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
 
