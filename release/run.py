@@ -49,7 +49,7 @@ def main(action):
         commit, code = channel.plan(verify_latest=True)
         output("sha", commit)
         output("code", code)
-        report(f"### Codeex {apk.version(code)} ({code}) · {env['MODE']}\n\n"
+        report(f"### {apk.app_name(code)} {apk.version(code)} ({code}) · {env['MODE']}\n\n"
                f"[Reviewed source](https://github.com/{channel.SOURCE}/commit/{commit}) · \x60{commit}\x60\n\n"
                f"Latest {apk.version(code - 1)} verified against the original certificate.")
         return

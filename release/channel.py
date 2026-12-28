@@ -1,5 +1,6 @@
 """GitHub Releases backend. API writes are restricted to a new, verified draft."""
 import hashlib
+import apk as android
 import http.client
 import io
 import json
@@ -78,7 +79,7 @@ def current(release, info):
     tag = version(code)
     require(not release["prerelease"] and not release["draft"] and release["tag_name"] == tag
             and info["schema"] == 1 and info["packageId"] == PACKAGE and info["versionName"] == tag
-            and info["apk"] == f"Codeex-{tag}.apk" and 0 < info["size"] <= MAX_APK
+            and info["apk"] == android.filename(code) and 0 < info["size"] <= MAX_APK
             and re.fullmatch("[a-f0-9]{64}", info["sha256"]), "Invalid Latest release")
     same_asset(asset_for(release, info["apk"]), info["size"], info["sha256"])
     if code == 612:
@@ -88,8 +89,10 @@ def current(release, info):
 
 def check_tags(tags, upcoming):
     for tag in tags:
-        match = re.fullmatch(r"refs/tags/v1\.(\d+)", tag["ref"])
-        require(not match or 612 + int(match[1]) < upcoming, "Tag exists or Latest has been rolled back")
+        match = re.fullmatch(r"refs/tags/v([12])\.(\d+)", tag["ref"])
+        if match:
+            base = 612 if match[1] == "1" else 623
+            require(base + int(match[2]) < upcoming, "Tag exists or Latest has been rolled back")
 
 
 def plan(*, verify_latest=False):
@@ -103,7 +106,7 @@ def plan(*, verify_latest=False):
             "Reviewed source must match Codeex main")
     latest = api(f"repos/{REPO}/releases/latest")
     feed = asset_for(latest, FEED)
-    require(0 < feed["size"] <= 32768 and re.fullmatch(r"v1\.\d+", latest["tag_name"]), "Invalid feed")
+    require(0 < feed["size"] <= 32768 and re.fullmatch(r"v[12]\.\d+", latest["tag_name"]), "Invalid feed")
     with tempfile.TemporaryDirectory() as folder:
         directory = Path(folder)
         target = directory / FEED
@@ -117,7 +120,7 @@ def plan(*, verify_latest=False):
             require(json.loads(manifest(apk, code, info["notes"])) == info, "Latest APK and manifest disagree")
     next_code = code + 1
     version(next_code)
-    check_tags(api(f"repos/{REPO}/git/matching-refs/tags/v1."), next_code)
+    check_tags(api(f"repos/{REPO}/git/matching-refs/tags/v"), next_code)
     return commit, next_code
 
 
@@ -157,16 +160,16 @@ def publish(path, code, commit, notes):
     """Create only. Never edit a pre-existing tag or replace any existing assets."""
     tag = version(code)
     require(code > 612 and plan() == (commit, code), "Stale release plan")
-    package = Path(f"Codeex-{tag}.apk")
+    package = Path(android.filename(code))
     require(not package.exists(), "Target already exists")
     path.rename(package)
     feed = Path(FEED)
     with feed.open("xb") as f:
         f.write(manifest(package, code, notes))
     text = (f"{notes}\n\nAndroid {tag} · {code} · [源码提交](https://github.com/{SOURCE}/commit/{commit})\n\n"
-            f"[Windows 配套与安装说明]({URL}/tag/v1.0)\n\nAPK SHA-256 \x60{sha(package)}\x60")
+            f"[Windows 配套与安装说明]({URL}/tag/windows-v2.0)\n\nAPK SHA-256 \x60{sha(package)}\x60")
     api_path = f"repos/{REPO}/releases"
-    data = dict(tag_name=tag, target_commitish=os.environ["GITHUB_SHA"], name=f"Codeex {tag}",
+    data = dict(tag_name=tag, target_commitish=os.environ["GITHUB_SHA"], name=f"{android.app_name(code)} {tag}",
                 draft=True, prerelease=False, body=text)
     draft = api(api_path, method="POST", data=data)
     require(draft["draft"] and draft["tag_name"] == tag and not draft["assets"], "Unexpected draft")

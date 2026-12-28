@@ -32,7 +32,17 @@ def sha(path):
 
 def version(code):
     require(type(code) is int and 612 <= code < 2100000000, "Invalid Android version code")
-    return f"v1.{code - 612}"
+    return f"v1.{code - 612}" if code < 623 else f"v2.{code - 623}"
+
+
+def app_name(code):
+    return "Pilot" if code >= 623 else "Codeex"
+
+
+def filename(code):
+    # Codeex 1.x only accepts assets starting with Codeex-.
+    prefix = "Codeex-Pilot" if code >= 623 else "Codeex"
+    return f"{prefix}-{version(code)}.apk"
 
 
 def fetch(url, path, digest):
@@ -104,7 +114,7 @@ def inspect(path, code, signed):
     require(len([line for line in report if line.startswith("package:")]) == 1
             and (report[0] + " ").startswith(identity + " ") and "versionCodeMajor=" not in report[0],
             "Package name, version or build number mismatch")
-    require({"application-label:'Codeex'", "minSdkVersion:'24'", "targetSdkVersion:'37'",
+    require({f"application-label:'{app_name(code)}'", "minSdkVersion:'24'", "targetSdkVersion:'37'",
              "native-code: 'arm64-v8a'"}.issubset(report)
             and not any(line.startswith("application-debuggable") for line in report),
             "Unexpected Android compatibility or debug flags")
@@ -138,7 +148,7 @@ def sign(source, target, digest):
 
 
 def manifest(path, code, notes):
-    require(path.name == f"Codeex-{version(code)}.apk", "Wrong update filename")
+    require(path.name == filename(code), "Wrong update filename")
     digest = inspect(path, code, signed=True)
     data = dict(schema=1, packageId=PACKAGE, versionCode=code, versionName=version(code),
                 apk=path.name, size=path.stat().st_size, sha256=digest, notes=notes.strip())

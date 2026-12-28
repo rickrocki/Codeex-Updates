@@ -43,6 +43,20 @@ class Guards(unittest.TestCase):
             with self.assertRaises(ValueError):
                 channel.check_tags([{"ref": "refs/tags/" + name}], 613)
 
+    def test_pilot_transition(self):
+        for code, tag, label, file in [
+            (622, "v1.10", "Codeex", "Codeex-v1.10.apk"),
+            (623, "v2.0", "Pilot", "Codeex-Pilot-v2.0.apk"),
+            (624, "v2.1", "Pilot", "Codeex-Pilot-v2.1.apk"),
+        ]:
+            self.assertEqual(apk.version(code), tag)
+            self.assertEqual(apk.app_name(code), label)
+            self.assertEqual(apk.filename(code), file)
+            refs = [{"ref": "refs/tags/" + tag}]
+            channel.check_tags(refs, code + 1)
+            with self.assertRaises(ValueError):
+                channel.check_tags(refs, code)
+
     def test_signer(self):
         good = ("Verified using v2 scheme (APK Signature Scheme v2): true\n"
                 "Verified using v3 scheme (APK Signature Scheme v3): true\n"
@@ -78,7 +92,11 @@ class Guards(unittest.TestCase):
             with self.subTest(corrupt=corrupt), TemporaryDirectory() as tmp, chdir(tmp):
                 self.simulate(corrupt)
 
-    def simulate(self, corrupt):
+    def test_pilot_draft(self):
+        with TemporaryDirectory() as tmp, chdir(tmp):
+            self.simulate(False, 623)
+
+    def simulate(self, corrupt, code=613):
         draft = {}
         writes = []
 
@@ -103,19 +121,19 @@ class Guards(unittest.TestCase):
         source.write_bytes(b"synthetic test data")
         commit = "a"*40
         with (patch.dict(os.environ, {"GITHUB_SHA": "b"*40}),
-              patch.object(channel, "plan", return_value=(commit, 613)),
+              patch.object(channel, "plan", return_value=(commit, code)),
               patch.object(channel, "api", side_effect=fake),
               patch.object(apk, "inspect", return_value=apk.sha(source))):
             if corrupt:
                 with self.assertRaises(ValueError):
-                    channel.publish(source, 613, commit, "更新")
+                    channel.publish(source, code, commit, "更新")
                 self.assertTrue(draft["draft"])
                 self.assertNotIn("PATCH", writes)
             else:
-                channel.publish(source, 613, commit, "更新")
+                channel.publish(source, code, commit, "更新")
                 self.assertEqual(writes, ["POST", "POST", "POST", "PATCH"])
                 self.assertEqual(draft["make_latest"], "true")
-                self.assertEqual(json.loads(Path(channel.FEED).read_bytes())["versionCode"], 613)
+                self.assertEqual(json.loads(Path(channel.FEED).read_bytes())["versionCode"], code)
 
 
 if __name__ == "__main__":
