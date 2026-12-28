@@ -133,6 +133,9 @@ class Guards(unittest.TestCase):
                 channel.publish(source, code, commit, "更新")
                 self.assertEqual(writes, ["POST", "POST", "POST", "PATCH"])
                 self.assertEqual(draft["make_latest"], "true")
+                self.assertIn(f"https://github.com/{channel.SOURCE}/blob/main/docs/windows-distribution.md", draft["body"])
+                self.assertNotIn("/tag/v1.0", draft["body"])
+                self.assertNotIn("/tag/windows-v", draft["body"])
                 self.assertEqual(json.loads(Path(channel.FEED).read_bytes())["versionCode"], code)
 
 
