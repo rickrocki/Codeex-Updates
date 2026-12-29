@@ -13,9 +13,28 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apk
 import channel
+import run
 
 
 class Guards(unittest.TestCase):
+    def test_build_uses_only_pinned_checkout_and_sdk(self):
+        with TemporaryDirectory() as tmp, chdir(tmp), patch.dict(os.environ, ANDROID_HOME=tmp, MODE="check"):
+            platform = Path(tmp) / "platforms/android-36/android.jar"
+            platform.parent.mkdir(parents=True)
+            platform.touch()
+            digest = "a" * 64
+            with (patch.object(run.subprocess, "run") as compile_client,
+                  patch.object(apk, "fetch", side_effect=AssertionError("Unexpected APK download")),
+                  patch.object(apk, "inspect", return_value=digest) as inspect,
+                  patch.object(run, "report")):
+                run.build(632)
+            compile_client.assert_called_once_with(
+                [sys.executable, "-B", "client/android/build_codeex.py", "--unsigned",
+                 "--build", "632", "--output", "unsigned.apk", "--fetch-tools",
+                 "--build-tools", apk.TOOLS, "--android-jar", platform], check=True)
+            inspect.assert_called_once_with(Path("unsigned.apk"), 632, signed=False)
+            self.assertEqual(Path("check.txt").read_text(), f"632 {digest}\n")
+
     def test_authorization(self):
         for uid, username in channel.PERMITTED.items():
             env = dict(GITHUB_REPOSITORY=channel.REPO, GITHUB_REPOSITORY_ID="1506479516",

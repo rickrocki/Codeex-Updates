@@ -80,6 +80,11 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           path: client
           persist-credentials: false
+      - name: Set up Node for Metro and Hermes
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
       - name: Compile and validate without signing credentials
         env:
           BUILD_CODE: ${{ needs.plan.outputs.code }}
@@ -89,9 +94,7 @@ jobs:
           test "$(git -C client rev-parse HEAD)" = "$SOURCE_SHA"
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          python3 -m venv "$RUNNER_TEMP/build-venv"
-          source "$RUNNER_TEMP/build-venv/bin/activate"
-          python3 -m pip install --only-binary=:all: --no-cache-dir 'Pillow==12.2.0'
+          node --test client/android/tests/*.test.cjs client/test/codex-android-entry.test.cjs
           python3 -I -B release/run.py build
       - id: upload
         name: Hand off unsigned APK or check receipt

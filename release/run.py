@@ -10,8 +10,6 @@ import apk
 import channel
 
 env = os.environ
-BASE = "https://github.com/WNLUO/dsh-mobile-plugin/releases/download/app-v0.5.183/ai-hub-android.apk"
-BASE_SHA = "cf8d4ee06335ea65262e3f28d79d339c4b4a9c5ce4bed6d4c4bab13700a0e1d1"
 
 
 def report(message):
@@ -26,12 +24,11 @@ def output(key, value):
 
 
 def build(code):
-    apk.fetch(BASE, Path("base.apk"), BASE_SHA)
     platform = Path(env["ANDROID_HOME"]) / "platforms/android-36/android.jar"
     if not platform.is_file():
         subprocess.run(["sdkmanager", "platforms;android-36"], check=True)
     apk.require(platform.is_file(), "Missing Android SDK Platform 36")
-    subprocess.run(["python3", "-B", "client/android/build_codeex.py", "--unsigned", "--base", "base.apk",
+    subprocess.run([sys.executable, "-B", "client/android/build_codeex.py", "--unsigned",
                     "--build", str(code), "--output", "unsigned.apk", "--fetch-tools",
                     "--build-tools", apk.TOOLS, "--android-jar", platform], check=True)
     digest = apk.inspect(Path("unsigned.apk"), code, signed=False)
