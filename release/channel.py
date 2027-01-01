@@ -89,9 +89,9 @@ def current(release, info):
 
 def check_tags(tags, upcoming):
     for tag in tags:
-        match = re.fullmatch(r"refs/tags/v([12])\.(\d+)", tag["ref"])
+        match = re.fullmatch(r"refs/tags/v([123])\.(\d+)", tag["ref"])
         if match:
-            base = 612 if match[1] == "1" else 623
+            base = {"1": 612, "2": 623, "3": android.FIRST_NATIVE}[match[1]]
             require(base + int(match[2]) < upcoming, "Tag exists or Latest has been rolled back")
 
 
@@ -106,7 +106,7 @@ def plan(*, verify_latest=False):
             "Reviewed source must match Codeex main")
     latest = api(f"repos/{REPO}/releases/latest")
     feed = asset_for(latest, FEED)
-    require(0 < feed["size"] <= 32768 and re.fullmatch(r"v[12]\.\d+", latest["tag_name"]), "Invalid feed")
+    require(0 < feed["size"] <= 32768 and re.fullmatch(r"v[123]\.\d+", latest["tag_name"]), "Invalid feed")
     with tempfile.TemporaryDirectory() as folder:
         directory = Path(folder)
         target = directory / FEED
