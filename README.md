@@ -1,6 +1,6 @@
 # Pilot 更新通道
 
-[安卓最新版](https://github.com/rickrocki/Codeex-Updates/releases/latest) · [Windows 最新配套和安装说明](https://github.com/rickrocki/Codeex/blob/main/docs/windows-distribution.md) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
+[Gitee 安卓和 Windows 下载](https://gitee.com/sinsimito/codeex-updates/releases) · [Windows 最新配套和安装说明](https://github.com/rickrocki/Codeex/blob/main/docs/windows-distribution.md) · [客户端源码与 PR](https://github.com/rickrocki/Codeex)
 
 Pilot（原 Codeex）在手机上分别连接电脑上的 Codex 和 DeepSeek Harness。下载安装包后，按 Windows 配套说明分别扫码。不要在公开仓库、运行参数或日志里填写个人资料、中继地址、配对码或密钥。
 
@@ -8,7 +8,15 @@ Pilot（原 Codeex）在手机上分别连接电脑上的 Codex 和 DeepSeek Har
 
 ## 安卓更新
 
-手机打开「设置 → 应用更新」，使用默认仓库 `rickrocki/Codeex-Updates`。安装时保留旧版并确认 Android 的覆盖安装提示。应用会核对安装包大小、摘要、包名、版本和原证书。Windows v1.6 起支持自动更新，可在电脑端「更新」页开关。文件互传需要 Windows v1.6 和安卓 v1.5 或更高版本。
+手机打开「设置 → 应用更新」，使用默认 Gitee 仓库 `sinsimito/codeex-updates`。安装时保留旧版并确认 Android 的覆盖安装提示。应用会核对安装包大小、摘要、包名、版本和原证书。Windows v1.6 起支持自动更新，可在电脑端「更新」页开关。文件互传需要 Windows v1.6 和安卓 v1.5 或更高版本。
+
+## 同步到 Gitee
+
+GitHub 发布正式版或安卓工作流成功后，[同步工作流](https://github.com/rickrocki/Codeex-Updates/actions/workflows/gitee.yml)会检查两端的最新正式版，每 6 小时再检查一次。安卓使用 GitHub Latest，Windows 使用 `windows-v主版本.次版本`。旧客户端仍能从 GitHub 升级。
+
+1. 在 [Gitee 私人令牌](https://gitee.com/profile/personal_access_tokens)生成仓库级令牌，只选 `sinsimito/codeex-updates` 和 `projects` 权限。在 [Actions Secrets](https://github.com/rickrocki/Codeex-Updates/settings/secrets/actions) 保存为 `GITEE_TOKEN`。
+2. 同步时先校验 GitHub 附件大小和 SHA-256。安卓保留原 APK 和 `codeex-update.json`，Windows 另生成 `pilot-windows.json`，记录标签、文件名、字节数和 SHA-256。附件齐全后才将 Gitee 预览版设为正式版。
+3. 上传中断时，在同步工作流选择 **Run workflow → main**。重试会核对已有预览附件并补齐缺失文件，已发布的正式版保持不变。普通仓库附件总容量为 1 GB，工作流不自动删除历史版本。
 
 ## 授权维护者发布
 
