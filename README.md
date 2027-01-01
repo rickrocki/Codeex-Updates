@@ -12,11 +12,18 @@ Pilot（原 Codeex）在手机上分别连接电脑上的 Codex 和 DeepSeek Har
 
 ## 同步到 Gitee
 
-GitHub 发布正式版或安卓工作流成功后，[同步工作流](https://github.com/rickrocki/Codeex-Updates/actions/workflows/gitee.yml)会检查两端的最新正式版，每 6 小时再检查一次。安卓使用 GitHub Latest，Windows 使用 `windows-v主版本.次版本`。旧客户端仍能从 GitHub 升级。
+GitHub 发布正式版或安卓工作流成功后，[同步工作流](https://github.com/rickrocki/Codeex-Updates/actions/workflows/gitee.yml)通过 SSH 触发阿里云下载、校验并上传两端的最新正式版。失败最多尝试 3 次，每 6 小时再检查一次。安卓使用 GitHub Latest，Windows 使用 `windows-v主版本.次版本`。旧客户端仍能从 GitHub 升级。
 
 1. 在 [Gitee 私人令牌](https://gitee.com/profile/personal_access_tokens)生成仓库级令牌，只选 `sinsimito/codeex-updates` 和 `projects` 权限。在 [Actions Secrets](https://github.com/rickrocki/Codeex-Updates/settings/secrets/actions) 保存为 `GITEE_TOKEN`。
-2. 同步时先校验 GitHub 附件大小和 SHA-256。安卓保留原 APK 和 `codeex-update.json`，Windows 另生成 `pilot-windows.json`，记录标签、文件名、字节数和 SHA-256。附件齐全后才将 Gitee 预览版设为正式版。
-3. 上传中断时，在同步工作流选择 **Run workflow → main**。重试会核对已有预览附件并补齐缺失文件，已发布的正式版保持不变。普通仓库附件总容量为 1 GB，工作流不自动删除历史版本。
+2. 在同一处配置 `PILOT_SYNC_HOST`（主机名或 IP）、`PILOT_SYNC_HOST_KEY`（服务器 Ed25519 公钥类型和公钥）和 `PILOT_SYNC_KEY`（专用 SSH 私钥）。服务器的 `pilot-sync` 账号仅允许运行同步脚本。Gitee 令牌经 SSH 标准输入传入。
+3. 同步时先校验 GitHub 附件大小和 SHA-256。安卓保留原 APK 和 `codeex-update.json`，Windows 另生成 `pilot-windows.json`，记录标签、文件名、字节数和 SHA-256。附件齐全后才将 Gitee 预览版设为正式版。
+4. 上传中断时，在同步工作流选择 **Run workflow → main**。重试会核对已有预览附件并补齐缺失文件，已发布的正式版保持不变。普通仓库附件总容量为 1 GB，工作流不自动删除历史版本。
+
+更新 `release/gitee.py` 后，在更新仓库根目录执行以下命令部署。服务器需要 Python 3.10 以上和 curl，工作流会比对脚本 SHA-256。
+
+```powershell
+git show HEAD:release/gitee.py | ssh aliyun 'set -e; cd /opt/pilot-sync; tr -d "\r" > gitee.py.new; chmod 644 gitee.py.new; mv gitee.py.new gitee.py'
+```
 
 ## 授权维护者发布
 
