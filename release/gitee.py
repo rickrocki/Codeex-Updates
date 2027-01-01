@@ -1,4 +1,6 @@
 """Mirror official Pilot releases without forwarding credentials to asset hosts."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -9,6 +11,8 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
+import socket
 import urllib.request
 
 SOURCE = "rickrocki/Codeex-Updates"
@@ -23,7 +27,7 @@ def read_token():
     if sys.argv[1:] == ["--token-stdin"]:
         digest = sys.stdin.readline(128).strip()
         if digest != hashlib.sha256(Path(__file__).read_bytes()).hexdigest():
-            raise RuntimeError("Deploy the reviewed release/gitee.py to Aliyun before syncing")
+            raise RuntimeError("Deploy the reviewed release/gitee.py to OVE before syncing")
         token = sys.stdin.readline(512).strip()
     else:
         token = os.environ.pop("GITEE_TOKEN", "")
@@ -61,16 +65,88 @@ def gitee(method, path, data=None, file=None):
         conn.close()
 
 
-def github(path, dest=None):
-    # Public GitHub reads only. Retry transient network errors and bound each transfer.
-    args = ["curl", "-q", "--fail", "--silent", "--show-error", "--location",
-            "--proto", "=https", "--connect-timeout", "15", "--max-time", "240",
-            "--retry", "2", "--retry-delay", "3", "--retry-max-time", "300",
-            f"https://api.github.com/repos/{SOURCE}/releases{path}"]
-    if dest is None:
-        return json.loads(subprocess.check_output(args))
-    subprocess.run(args + ["-H", "Accept: application/octet-stream",
-                           "--max-filesize", str(100 * 1024**2), "--output", str(dest)], check=True)
+def github(path):
+    # Metadata is read on the Actions runner. No GitHub credential reaches OVE.
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{SOURCE}/releases{path}"]))
+
+
+@contextmanager
+def routes():
+    root = Path(__file__).resolve().parent
+    config = root / "nodes.json"
+    ports = json.loads(config.read_bytes())["listeners"]
+    if not 1 <= len(ports) <= 12:
+        raise ValueError("Invalid proxy count")
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+        process = subprocess.Popen([root / "mihomo", "-d", tmp, "-f", config],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                if process.poll() is not None:
+                    raise RuntimeError("Mihomo exited")
+                try:
+                    for item in ports:
+                        with socket.create_connection(("127.0.0.1", item["port"]), timeout=.2):
+                            pass
+                    break
+                except OSError:
+                    time.sleep(.1)
+            else:
+                raise RuntimeError("Mihomo did not start")
+            yield [item["port"] for item in ports]
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def public_url(tag, name):
+    return f"https://github.com/{SOURCE}/releases/download/{tag}/{name}"
+
+
+def transfer(port, url, size, dest=None):
+    probe = dest is None
+    args = ["curl", "-q", "--silent", "--fail", "--location", "--proto", "=https",
+            "--noproxy", "", "--proxy", f"http://127.0.0.1:{port}",
+            "--connect-timeout", "6", "--max-time", "10" if probe else "120",
+            "--speed-limit", "16384", "--speed-time", "12", "--max-filesize", str(size),
+            "--output", os.devnull if probe else str(dest),
+            "--write-out", "%{response_code} %{size_download} %{time_total}"]
+    if probe:
+        args += ["--range", f"0-{size-1}"]
+    result = subprocess.run(args + [url], capture_output=True, text=True)
+    if result.returncode:
+        return None
+    status, received, elapsed = result.stdout.split()
+    if status != ("206" if probe else "200") or int(received) != size:
+        return None
+    return float(elapsed)
+
+
+def rank(ports, tag, installer):
+    url = public_url(tag, installer["name"])
+    size = min(512 * 1024, installer["size"])
+    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+        times = list(pool.map(lambda port: transfer(port, url, size), ports))
+    valid = sorted((t, port) for port, t in zip(ports, times) if t is not None)
+    print(tag, "probe seconds", [(ports.index(p)+1, t) for t, p in valid], flush=True)
+    if not valid:
+        raise RuntimeError("No proxy completed the release probe")
+    return [port for _, port in valid]
+
+
+def download(ports, tag, asset, path):
+    url = public_url(tag, asset["name"])
+    for port in list(ports):
+        seconds = transfer(port, url, asset["size"], path)
+        if (seconds is not None and path.stat().st_size == asset["size"]
+                and "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() == asset["digest"]):
+            print(tag, path.name, "verified in", seconds, "seconds", flush=True)
+            return
+        path.unlink(missing_ok=True)
+        ports.remove(port)
+        ports.append(port)
+        print(tag, "transfer failed, rotating proxy", flush=True)
+    raise ValueError(f"No verified download: {path.name}")
 
 
 def latest():
@@ -120,13 +196,12 @@ def plan(release):
 
 def stage(folder, assets, info):
     files = []
-    for asset in assets:
-        path = folder / asset["name"]
-        github(f'/assets/{int(asset["id"])}', path)
-        if (path.stat().st_size != asset["size"]
-                or "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != asset["digest"]):
-            raise ValueError(f"Corrupt download: {path.name}")
-        files.append(path)
+    with routes() as ports:
+        ordered = rank(ports, info["tag"], assets[0])
+        for asset in assets:
+            path = folder / asset["name"]
+            download(ordered, info["tag"], asset, path)
+            files.append(path)
     if info["tag"].startswith("windows-"):
         manifest = folder / WINDOWS
         manifest.write_text(json.dumps(info), encoding="utf-8")
@@ -143,7 +218,8 @@ def stage(folder, assets, info):
 def verify_partial(tag, file):
     # Only needed when resuming a preview left by an interrupted job.
     url = f"https://gitee.com/{TARGET}/releases/download/{tag}/{file.name}"
-    with urllib.request.urlopen(url, timeout=120) as response:
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with direct.open(url, timeout=120) as response:
         data = response.read(file.stat().st_size + 1)
     if data != file.read_bytes():
         raise ValueError(f"Conflicting Gitee preview asset: {file.name}")
@@ -190,10 +266,13 @@ def mirror(release):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--metadata"]:
+        print(json.dumps(list(latest())))
+        sys.exit(0)
     TOKEN = read_token()
     print("Pilot release sync started", flush=True)
     errors = []
-    for release in latest():
+    for release in json.loads(sys.stdin.read(2097152)):
         try:
             mirror(release)
         except Exception as exc:

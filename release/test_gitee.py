@@ -1,8 +1,10 @@
 """Exercise mirroring offline, including a partially uploaded Windows release."""
+from contextlib import nullcontext
 import hashlib
 import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,9 @@ import gitee
 
 class Mirror(unittest.TestCase):
     def setUp(self):
+        routes = patch.object(gitee, "routes", side_effect=lambda: nullcontext([1000]))
+        routes.start()
+        self.addCleanup(routes.stop)
         self.exe = "Pilot-Windows-v3.10-x64.exe"
         self.digest = hashlib.sha256(b"win").hexdigest()
         self.release = dict(tag_name="windows-v3.10", name="Pilot", body="Notes",
@@ -31,11 +36,34 @@ class Mirror(unittest.TestCase):
 
     def test_public_download(self):
         with patch.object(gitee.subprocess, "run") as run:
-            gitee.github("/assets/123", Path("Pilot.apk"))
+            run.return_value.returncode = 0
+            run.return_value.stdout = "206 512 0.34"
+            url = gitee.public_url("v3.1", "app.apk")
+            self.assertEqual(url, "https://github.com/rickrocki/Codeex-Updates/releases/download/v3.1/app.apk")
+            self.assertEqual(gitee.transfer(1234, url, 512), .34)
             args = run.call_args.args[0]
-            self.assertIn("https://api.github.com/repos/rickrocki/Codeex-Updates/releases/assets/123", args)
-            self.assertIn("Accept: application/octet-stream", args)
-            self.assertIn("--retry", args)
+            self.assertIn("http://127.0.0.1:1234", args)
+            self.assertIn("0-511", args)
+            run.return_value.stdout = "200 512 0.3"
+            self.assertIsNone(gitee.transfer(1234, url, 512))
+
+    def test_rank_and_failover(self):
+        ports = [1000, 1001, 1002]
+        asset = self.release["assets"][0]
+        with patch.object(gitee, "transfer", side_effect=lambda p, *_: {1000: 2, 1001: None, 1002: .4}[p]):
+            ranked = gitee.rank(ports, "windows-v3.10", asset)
+        self.assertEqual(ranked, [1002, 1000])
+        def get(port, url, size, path):
+            path.write_bytes(b"bad" if port == 1002 else b"win")
+            return .5
+        with TemporaryDirectory() as tmp, patch.object(gitee, "transfer", side_effect=get):
+            target = Path(tmp) / self.exe
+            gitee.download(ranked, "windows-v3.10", asset, target)
+            self.assertEqual(target.read_bytes(), b"win")
+            self.assertEqual(ranked, [1000, 1002])
+        with patch.object(gitee, "transfer", return_value=None):
+            with self.assertRaises(RuntimeError):
+                gitee.rank(ports, "windows-v3.10", asset)
 
     def test_latest_per_platform(self):
         android = dict(self.release, tag_name="v3.0")
@@ -55,7 +83,7 @@ class Mirror(unittest.TestCase):
 
     @patch.object(gitee, "gitee", return_value=None)
     def test_no_writes_on_hash_mismatch(self, api):
-        with patch.object(gitee, "github", side_effect=lambda _, dest: dest.write_bytes(b"bad")):
+        with patch.object(gitee, "transfer", side_effect=lambda *args: args[3].write_bytes(b"bad") if len(args)>3 else 1):
             with self.assertRaises(ValueError):
                 gitee.mirror(self.release)
         api.assert_called_once_with("GET", "/tags/windows-v3.10")
@@ -87,7 +115,7 @@ class Mirror(unittest.TestCase):
 
         with patch.object(gitee, "gitee", side_effect=api), \
                 patch.object(gitee, "verify_partial") as verify, \
-                patch.object(gitee, "github", side_effect=lambda _, dest: dest.write_bytes(b"win")):
+                patch.object(gitee, "transfer", side_effect=lambda *args: args[3].write_bytes(b"win") if len(args)>3 else 1):
             with self.assertRaises(TimeoutError):
                 gitee.mirror(self.release)
             self.assertTrue(state["prerelease"])
@@ -108,7 +136,7 @@ class Mirror(unittest.TestCase):
                  digest="sha256:" + hashlib.sha256(b).hexdigest())
             for i, (n, b) in enumerate(files.items())])
         with patch.object(gitee, "gitee", return_value=None) as api, \
-                patch.object(gitee, "github", side_effect=lambda _, dest: dest.write_bytes(files[dest.name])):
+                patch.object(gitee, "transfer", side_effect=lambda *args: args[3].write_bytes(files[args[3].name]) if len(args)>3 else 1):
             with self.assertRaisesRegex(ValueError, "Mismatched"):
                 gitee.mirror(release)
             self.assertEqual(api.call_count, 1)

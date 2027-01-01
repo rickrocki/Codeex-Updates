@@ -32,11 +32,15 @@ jobs:
           persist-credentials: false
       - name: Test release selection and integrity checks
         run: python3 -I -B release/test_gitee.py
-      - name: Sync Android and Windows on Aliyun
+      - name: Read official GitHub metadata
         env:
-          SYNC_HOST: ${{ secrets.PILOT_SYNC_HOST }}
-          SYNC_HOST_KEY: ${{ secrets.PILOT_SYNC_HOST_KEY }}
-          SYNC_KEY: ${{ secrets.PILOT_SYNC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B release/gitee.py --metadata > "$RUNNER_TEMP/releases.json"
+      - name: Sync Android and Windows on OVE
+        env:
+          SYNC_HOST: ${{ secrets.PILOT_OVE_HOST }}
+          SYNC_HOST_KEY: ${{ secrets.PILOT_OVE_HOST_KEY }}
+          SYNC_KEY: ${{ secrets.PILOT_OVE_KEY }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
           set -euo pipefail
@@ -48,7 +52,7 @@ jobs:
           unset SYNC_KEY
           digest=$(sha256sum release/gitee.py | cut -d' ' -f1)
           for attempt in 1 2 3; do
-            if printf '%s\n%s\n' "$digest" "$GITEE_TOKEN" | env -u GITEE_TOKEN ssh -T -F /dev/null \
+            if { printf '%s\n%s\n' "$digest" "$GITEE_TOKEN"; cat "$RUNNER_TEMP/releases.json"; } | env -u GITEE_TOKEN ssh -T -p 6022 -F /dev/null \
                 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
                 -o HostKeyAlias=pilot-release -o UserKnownHostsFile="$dir/hosts" \
                 -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
