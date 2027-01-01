@@ -1,5 +1,6 @@
 """Exercise mirroring offline, including a partially uploaded Windows release."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -18,6 +19,23 @@ class Mirror(unittest.TestCase):
                             draft=False, prerelease=False, assets=[
                                 dict(name=self.exe, state="uploaded", id=1,
                                      size=3, digest="sha256:" + self.digest)])
+
+    def test_ssh_input_requires_pinned_script(self):
+        digest = hashlib.sha256(Path(gitee.__file__).read_bytes()).hexdigest()
+        with patch.object(sys, "argv", ["gitee.py", "--token-stdin"]):
+            with patch.object(sys, "stdin", io.StringIO(digest + "\nexample\n")):
+                self.assertEqual(gitee.read_token(), "example")
+            for text in ("wrong\nexample\n", digest + "\n"):
+                with patch.object(sys, "stdin", io.StringIO(text)), self.assertRaises(RuntimeError):
+                    gitee.read_token()
+
+    def test_public_download(self):
+        with patch.object(gitee.subprocess, "run") as run:
+            gitee.github("/assets/123", Path("Pilot.apk"))
+            args = run.call_args.args[0]
+            self.assertIn("https://api.github.com/repos/rickrocki/Codeex-Updates/releases/assets/123", args)
+            self.assertIn("Accept: application/octet-stream", args)
+            self.assertIn("--retry", args)
 
     def test_latest_per_platform(self):
         android = dict(self.release, tag_name="v3.0")

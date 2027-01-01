@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -17,14 +18,26 @@ ANDROID = "codeex-update.json"
 WINDOWS = "pilot-windows.json"
 
 
+def read_token():
+    # Only the forced SSH command reads stdin. Never pass this token to curl.
+    if sys.argv[1:] == ["--token-stdin"]:
+        digest = sys.stdin.readline(128).strip()
+        if digest != hashlib.sha256(Path(__file__).read_bytes()).hexdigest():
+            raise RuntimeError("Deploy the reviewed release/gitee.py to Aliyun before syncing")
+        token = sys.stdin.readline(512).strip()
+    else:
+        token = os.environ.pop("GITEE_TOKEN", "")
+    if not token:
+        raise RuntimeError("Missing GITEE_TOKEN")
+    return token
+
+
 def gitee(method, path, data=None, file=None):
     # Use the API origin directly. Never follow a redirect with write credentials.
     headers = {"User-Agent": "Pilot-Release", "Accept": "application/json"}
     body = None
     if method != "GET":
-        token = os.environ["GITEE_TOKEN"]
-        if not token:
-            raise RuntimeError("Missing GITEE_TOKEN")
+        token = TOKEN
         if file:
             boundary = secrets.token_hex(24)
             headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
@@ -49,11 +62,15 @@ def gitee(method, path, data=None, file=None):
 
 
 def github(path, dest=None):
-    args = ["gh", "api", f"repos/{SOURCE}/releases{path}"]
+    # Public GitHub reads only. Retry transient network errors and bound each transfer.
+    args = ["curl", "-q", "--fail", "--silent", "--show-error", "--location",
+            "--proto", "=https", "--connect-timeout", "15", "--max-time", "240",
+            "--retry", "2", "--retry-delay", "3", "--retry-max-time", "300",
+            f"https://api.github.com/repos/{SOURCE}/releases{path}"]
     if dest is None:
         return json.loads(subprocess.check_output(args))
-    with dest.open("wb") as stream:
-        subprocess.run(args + ["-H", "Accept: application/octet-stream"], stdout=stream, check=True)
+    subprocess.run(args + ["-H", "Accept: application/octet-stream",
+                           "--max-filesize", str(100 * 1024**2), "--output", str(dest)], check=True)
 
 
 def latest():
@@ -173,6 +190,8 @@ def mirror(release):
 
 
 if __name__ == "__main__":
+    TOKEN = read_token()
+    print("Pilot release sync started", flush=True)
     errors = []
     for release in latest():
         try:
