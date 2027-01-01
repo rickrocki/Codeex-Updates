@@ -1,5 +1,7 @@
 """Offline channel tests with synthetic metadata. No key access, signing or network."""
 from contextlib import chdir
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import io
 import json
 import os
@@ -48,13 +50,13 @@ class Guards(unittest.TestCase):
                   patch.object(run, "report")):
                 run.build(645)
             self.assertEqual(compile_client.call_args_list, [
-                call(["./gradlew", "--no-daemon", "-PpilotBuild=645", ":app:testDebugUnitTest",
+                call(["./gradlew", "--no-daemon", "--build-cache", "-PpilotBuild=645", ":app:testDebugUnitTest",
                       ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True),
                 call([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],
                      cwd=project, check=True)])
             inspect.assert_called_once_with(Path("unsigned.apk"), 645, signed=False)
             self.assertEqual(Path("unsigned.apk").read_bytes(), b"native")
-            self.assertEqual(Path("check.txt").read_text(), f"645 {digest}\n")
+            self.assertFalse(Path("check.json").exists())
 
     def test_native_runtime(self):
         good = {"classes.dex": b"dex\nLcom/dsh/mobile/MainActivity;rickrocki/Codeex-Updates",
@@ -157,6 +159,23 @@ class Guards(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         channel.unpack(data.getvalue(), "unsigned.apk", path)
 
+    def test_review_survives_only_main_advances_with_same_android_sources(self):
+        parent, head, tree = "a"*40, "b"*40, "c"*40
+        def root(value):
+            return {"tree": [dict(type="tree", path="android-native", sha=value)]}
+        branch = {"object": {"sha": head}}
+        with patch.object(channel, "api", return_value=branch):
+            self.assertEqual(channel.reviewed_source(""), head)
+            self.assertEqual(channel.reviewed_source(head), head)
+        with patch.object(channel, "api", side_effect=[branch, root(tree), root(tree),
+                dict(status="ahead", merge_base_commit=dict(sha=parent))]):
+            self.assertEqual(channel.reviewed_source(parent), parent)
+        for changes in ([root(tree),root("d"*40)], [root(tree),{"tree":[]}],
+                        [root(tree),root(tree),dict(status="diverged")],
+                        [root(tree),root(tree),dict(status="ahead",merge_base_commit=dict(sha=head))]):
+            with patch.object(channel, "api", side_effect=[branch, *changes]), self.assertRaises(ValueError):
+                channel.reviewed_source(parent)
+
     def test_no_publish_on_stale_commit(self):
         with patch.object(channel, "plan", return_value=("b"*40, 613)), patch.object(channel, "api") as api:
             with self.assertRaises(ValueError):
@@ -215,6 +234,116 @@ class Guards(unittest.TestCase):
                 self.assertNotIn("/tag/v1.0", draft["body"])
                 self.assertNotIn("/tag/windows-v", draft["body"])
                 self.assertEqual(json.loads(Path(channel.FEED).read_bytes())["versionCode"], code)
+
+
+class CheckedBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(chdir(tmp.name))
+        self.source, self.tree, self.tools = "a"*40, "b"*40, "c"*40
+        self.enterContext(patch.dict(os.environ, MODE="check", GITHUB_RUN_ID="123", GITHUB_SHA=self.tools,
+                                    SOURCE_SHA=self.source, ANDROID_TREE=self.tree, ARTIFACT_ID="40",
+                                    BUILD_CODE="649", REQUESTED_SHA=self.source, CHECK_RUN="", CHECK_DIGEST="",
+                                    GITHUB_OUTPUT="out", GITHUB_STEP_SUMMARY="summary"))
+        self.enterContext(patch.object(channel, "authorize"))
+        actor = dict(id=53005519, login="Jiaayu")
+        repo = dict(id=1506479516)
+        self.run_info = dict(id=123, actor=actor, triggering_actor=actor, repository=repo, head_repository=repo,
+                             head_branch="main", head_sha=self.tools, path=".github/workflows/android.yml",
+                             run_attempt=1, event="workflow_dispatch", status="completed", conclusion="success",
+                             display_title="Codeex Android · check · Jiaayu",
+                             created_at=datetime.now(timezone.utc).isoformat())
+        self.artifacts, self.zips = {}, {}
+        self.add_artifact("40", "unsigned", "unsigned.apk", b"checked APK")
+        self.enterContext(patch.object(channel, "api", side_effect=self.api))
+        self.enterContext(patch.object(channel.subprocess, "run", side_effect=self.gh))
+        self.enterContext(patch.object(apk, "inspect", side_effect=lambda path, *a, **kw: apk.sha(path)))
+        self.enterContext(patch.object(channel, "plan", return_value=(self.source,649)))
+
+    def add_artifact(self, number, kind, name, data):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr(name, data)
+        self.zips[number] = stream.getvalue()
+        owner = dict(id=123, head_sha=self.tools, head_branch="main", repository_id=1506479516,
+                     head_repository_id=1506479516)
+        self.artifacts[number] = dict(id=int(number), name="codeex-"+kind, expired=False, workflow_run=owner,
+                                     size_in_bytes=len(self.zips[number]),
+                                     digest="sha256:"+channel.hashlib.sha256(self.zips[number]).hexdigest())
+
+    def api(self, path):
+        if "workflows/android.yml/runs?" in path:
+            return dict(workflow_runs=[self.run_info])
+        if path.endswith("runs/123/artifacts"):
+            return dict(artifacts=list(self.artifacts.values()))
+        if path.endswith("runs/123"):
+            return self.run_info
+        if "/actions/artifacts/" in path:
+            return self.artifacts[path.split("/")[-1]]
+        if path.endswith("git/trees/"+self.source):
+            return dict(tree=[dict(path="android-native",type="tree",sha=self.tree)])
+        raise AssertionError(path)
+
+    def gh(self, args, **kwargs):
+        self.assertEqual(args[:2], ["gh","api"])
+        return SimpleNamespace(returncode=0, stdout=self.zips[args[2].split("/")[-2]])
+
+    def complete_check(self):
+        run.main("inspect")
+        self.add_artifact("41","check","check.json",Path("check.json").read_bytes())
+        Path("unsigned.apk").unlink()
+        os.environ.update(MODE="release", GITHUB_RUN_ID="456")
+
+    def test_reuse_across_runners_until_approval(self):
+        self.complete_check()
+        run.main("plan")
+        outputs = dict(line.split("=",1) for line in Path("out").read_text().splitlines())
+        self.assertEqual(outputs["check_run"],"123")
+        self.assertEqual(outputs["artifact"],"40")
+        os.environ.update(CHECK_RUN=outputs["check_run"], CHECK_DIGEST=outputs["digest"])
+        run.main("inspect")
+        self.assertEqual(Path("unsigned.apk").read_bytes(),b"checked APK")
+        os.environ["APPROVED_DIGEST"] = apk.sha(Path("unsigned.apk"))
+        Path("unsigned.apk").unlink()
+        run.main("receive")
+        self.assertEqual(Path("unsigned.apk").read_bytes(),b"checked APK")
+        with self.assertRaises(ValueError):
+            channel.receive("signed")
+
+    def test_missing_expired_or_different_build_cannot_be_reused(self):
+        self.assertIsNone(channel.find_check(self.tree,649))
+        self.complete_check()
+        self.assertIsNone(channel.find_check("d"*40,649))
+        self.assertIsNone(channel.find_check(self.tree,650))
+        for entry in self.artifacts.values():
+            with patch.dict(entry, expired=True):
+                self.assertIsNone(channel.find_check(self.tree,649))
+        for change in (dict(event="push"),dict(head_branch="fork"),dict(head_sha="d"*40),dict(run_attempt=2),
+                       dict(actor=dict(id=0,login="fork")),dict(conclusion="failure"),dict(display_title="release"),
+                       dict(path=".github/workflows/other.yml"),dict(head_repository=dict(id=42)),
+                       dict(created_at=(datetime.now(timezone.utc)-timedelta(days=2)).isoformat())):
+            with self.subTest(change=change), patch.dict(self.run_info,change):
+                self.assertIsNone(channel.find_check(self.tree,649))
+
+    def test_tampering_or_lost_provenance_stops_the_handoff(self):
+        self.complete_check()
+        _, info = channel.find_check(self.tree,649)
+        os.environ.update(CHECK_RUN="123",CHECK_DIGEST=info["digest"])
+        with patch.dict(self.run_info,run_attempt=2), self.assertRaises(ValueError):
+            run.main("inspect")
+        with patch.dict(self.artifacts["40"]["workflow_run"],id=999), self.assertRaises(ValueError):
+            run.main("inspect")
+        with patch.dict(self.zips,{"40":b"corrupt"}), self.assertRaises(ValueError):
+            run.main("inspect")
+        self.add_artifact("40","unsigned","unsigned.apk",b"different APK")
+        with self.assertRaises(ValueError):
+            run.main("inspect")
+
+    def test_check_never_signs_or_publishes(self):
+        for action in ("sign","publish"):
+            with self.assertRaises(ValueError):
+                run.main(action)
 
 
 if __name__ == "__main__":

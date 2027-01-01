@@ -1,4 +1,5 @@
 """GitHub Releases backend. API writes are restricted to a new, verified draft."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import apk as android
 import http.client
@@ -95,15 +96,36 @@ def check_tags(tags, upcoming):
             require(base + int(match[2]) < upcoming, "Tag exists or Latest has been rolled back")
 
 
+def android_tree(commit):
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Invalid source SHA")
+    root = api(f"repos/{SOURCE}/git/trees/{commit}")
+    trees = [entry["sha"] for entry in root["tree"]
+             if entry["path"] == "android-native" and entry["type"] == "tree"]
+    require(not root.get("truncated") and len(trees) == 1 and re.fullmatch("[0-9a-f]{40}", trees[0]),
+            "Missing Android source tree")
+    return trees[0]
+
+
+def reviewed_source(requested):
+    head = api(f"repos/{SOURCE}/git/ref/heads/main")["object"]["sha"]
+    require(re.fullmatch("[0-9a-f]{40}", head), "Invalid main SHA")
+    if not requested or requested == head:
+        return head
+    # A desktop-only merge can advance main while a release waits for approval.
+    require(android_tree(requested) == android_tree(head), "Android source changed, review the new revision")
+    comparison = api(f"repos/{SOURCE}/compare/{requested}...{head}?per_page=1")
+    require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == requested,
+            "Reviewed revision is not an ancestor of main")
+    return requested
+
+
 def plan(*, verify_latest=False):
     """Pin a public source commit and refuse stale workflow revisions and rollbacks."""
     env = os.environ
     require(api(f"repos/{REPO}/git/ref/heads/main")["object"]["sha"] == env["GITHUB_SHA"],
             "Workflow revision changed, dispatch again")
     require(api(f"repos/{SOURCE}")["id"] == 1506470914, "Wrong source repository")
-    commit = api(f"repos/{SOURCE}/git/ref/heads/main")["object"]["sha"]
-    require(re.fullmatch("[0-9a-f]{40}", commit) and env["REQUESTED_SHA"] in ("", commit),
-            "Reviewed source must match Codeex main")
+    commit = reviewed_source(env["REQUESTED_SHA"])
     latest = api(f"repos/{REPO}/releases/latest")
     feed = asset_for(latest, FEED)
     require(0 < feed["size"] <= 32768 and re.fullmatch(r"v[123]\.\d+", latest["tag_name"]), "Invalid feed")
@@ -130,29 +152,75 @@ def unpack(data, filename, target):
         members = archive.infolist()
         require(len(members) == 1 and members[0].orig_filename == filename
                 and stat.S_IFMT(members[0].external_attr >> 16) in (0, stat.S_IFREG)
-                and 0 < members[0].file_size <= (128 if filename == "check.txt" else MAX_APK),
+                and 0 < members[0].file_size <= (1024 if filename == "check.json" else MAX_APK),
                 "Expected a single regular file of the requested type")
         with archive.open(members[0]) as source, target.open("xb") as out:
             shutil.copyfileobj(source, out)
 
 
-def receive(kind):
-    """Accept one immutable artifact ID from this run, bound to the protected workflow SHA."""
-    env = os.environ
-    number = env["ARTIFACT_ID"]
+def successful_check(run):
+    actor = run["actor"]
+    return (run["repository"]["id"] == run["head_repository"]["id"] == 1506479516
+            and run["path"] == ".github/workflows/android.yml" and run["event"] == "workflow_dispatch"
+            and run["head_branch"] == "main" and run["head_sha"] == os.environ["GITHUB_SHA"]
+            and run["run_attempt"] == 1 and run["status"] == "completed" and run["conclusion"] == "success"
+            and PERMITTED.get(str(actor["id"])) == actor["login"] and run["triggering_actor"]["id"] == actor["id"]
+            and run["display_title"] == f"Codeex Android · check · {actor['login']}"
+            and datetime.fromisoformat(run["created_at"]) > datetime.now(timezone.utc) - timedelta(days=1))
+
+
+def download(kind, number, run_id, target):
+    """Accept one immutable artifact bound to the expected run and release tools."""
     require(re.fullmatch(r"[1-9][0-9]{0,19}", number), "Invalid artifact ID")
     path = f"repos/{REPO}/actions/artifacts/{number}"
     meta = api(path)
     run = meta["workflow_run"]
+    limit = 65536 if kind == "check" else MAX_APK + 1048576
     require(meta["name"] == f"codeex-{kind}" and not meta["expired"]
-            and str(run["id"]) == env["GITHUB_RUN_ID"] and run["head_sha"] == env["GITHUB_SHA"]
-            and 0 < meta["size_in_bytes"] <= MAX_APK + 1048576, "Artifact origin mismatch")
+            and str(run["id"]) == run_id and run["head_sha"] == os.environ["GITHUB_SHA"]
+            and run["repository_id"] == run["head_repository_id"] == 1506479516
+            and run["head_branch"] == "main" and 0 < meta["size_in_bytes"] <= limit, "Artifact origin mismatch")
     result = subprocess.run(["gh", "api", path + "/zip"], capture_output=True, timeout=180)
     require(result.returncode == 0 and len(result.stdout) == meta["size_in_bytes"]
             and "sha256:" + hashlib.sha256(result.stdout).hexdigest() == meta["digest"],
             "Artifact download mismatch")
-    target = Path("check.txt" if kind == "check" else f"{kind}.apk")
     unpack(result.stdout, target.name, target)
+    return target
+
+
+def find_check(tree, code):
+    """The check receipt is written by the isolated inspector, never by Gradle."""
+    runs = api(f"repos/{REPO}/actions/workflows/android.yml/runs?branch=main&event=workflow_dispatch"
+               f"&status=success&head_sha={os.environ['GITHUB_SHA']}&per_page=30")
+    for run in runs["workflow_runs"]:
+        if not successful_check(run):
+            continue
+        run_id = str(run["id"])
+        artifacts = api(f"repos/{REPO}/actions/runs/{run_id}/artifacts")["artifacts"]
+        available = {a["name"]: str(a["id"]) for a in artifacts if not a["expired"]}
+        if not {"codeex-check", "codeex-unsigned"} <= available.keys():
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            receipt = download("check", available["codeex-check"], run_id, Path(folder) / "check.json")
+            info = json.loads(receipt.read_bytes())
+        if info["tree"] != tree or info["code"] != code:
+            continue
+        require(info["artifact"] == available["codeex-unsigned"] and re.fullmatch("[a-f0-9]{64}", info["digest"])
+                and android_tree(info["source"]) == tree, "Check receipt mismatch")
+        return run_id, info
+    return None
+
+
+def receive(kind):
+    env = os.environ
+    owner = env["GITHUB_RUN_ID"]
+    if kind == "unsigned" and env.get("CHECK_RUN"):
+        owner = env["CHECK_RUN"]
+        require(env["MODE"] == "release" and re.fullmatch("[1-9][0-9]{0,19}", owner)
+                and successful_check(api(f"repos/{REPO}/actions/runs/{owner}")), "Check no longer eligible")
+    target = download(kind, env["ARTIFACT_ID"], owner, Path(f"{kind}.apk"))
+    if owner != env["GITHUB_RUN_ID"]:
+        require(sha(target) == env["CHECK_DIGEST"], "Checked APK changed")
     return target
 
 
