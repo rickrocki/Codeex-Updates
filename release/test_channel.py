@@ -60,12 +60,21 @@ class Guards(unittest.TestCase):
         good = {"classes.dex": b"dex\nLcom/dsh/mobile/MainActivity;rickrocki/Codeex-Updates",
                 "assets/licenses/NOTICE.txt": b"licenses"}
         good.update({f"lib/{abi}/libandroidx.graphics.path.so": b"library" for abi in apk.NATIVE_ABIS})
-        def verify(entries):
+        def verify(entries, code=645):
             with zipfile.ZipFile(io.BytesIO(), "w") as archive:
                 for name, value in entries.items():
                     archive.writestr(name, value)
-                apk.native_contents(archive)
+                apk.native_contents(archive, code)
         verify(good)
+        current = good | {"classes.dex": good["classes.dex"].replace(
+            b"rickrocki/Codeex-Updates", b"sinsimito/codeex-updates")}
+        verify(current, 646)
+        with self.assertRaises(ValueError):
+            verify(current, 645)
+        with self.assertRaises(ValueError):
+            verify(good, 646)
+        with self.assertRaises(ValueError):
+            verify(current | {"classes.dex": current["classes.dex"] + b"rickrocki/Codeex-Updates"}, 646)
         for entry in (apk.BUNDLE, "classes2.dex", "assets/main.js", "lib/x86/libhermes.so"):
             with self.assertRaises(ValueError):
                 verify(good | {entry: b"extra"})

@@ -90,7 +90,7 @@ def check_signature(output):
             and {fp.lower() for fp in fingerprints} == {PIN}, "Unexpected signing certificate")
 
 
-def native_contents(z):
+def native_contents(z, code):
     names = z.namelist()
     require(not any(n.lower().endswith((".bundle", ".js", ".jsbundle", ".hbc", ".smali", ".apk"))
                     or n == "assets/dsh-build.json" for n in names), "Unexpected legacy app payload")
@@ -99,8 +99,11 @@ def native_contents(z):
             "Unexpected native libraries")
     require({n for n in names if n.endswith(".dex")} == {"classes.dex"}, "Expected one DEX")
     dex = z.read("classes.dex")
+    legacy = b"rickrocki/Codeex-Updates"
+    current = b"sinsimito/codeex-updates"
+    expected, other = (legacy, current) if code == FIRST_NATIVE else (current, legacy)
     require(dex.startswith(b"dex\n") and b"Lcom/dsh/mobile/MainActivity;" in dex
-            and b"rickrocki/Codeex-Updates" in dex, "Missing native launcher or update channel")
+            and expected in dex and other not in dex, "Missing native launcher or update channel")
     require(not any(prefix in dex for prefix in (b"Lcom/facebook/react/", b"Lcom/facebook/hermes/",
                                                 b"Lexpo/modules/", b"Lio/flutter/")),
             "Unexpected app runtime")
@@ -124,7 +127,7 @@ def inspect(path, code, signed):
                             for i in z.namelist()), "JAR signature in unsigned input")
         require(z.testzip() is None, "ZIP CRC failure")
         if code >= FIRST_NATIVE:
-            native_contents(z)
+            native_contents(z, code)
         else:
             meta = json.loads(z.read("assets/dsh-build.json"))
             require((meta["packageId"], meta["nativeBuild"], meta["versionName"], meta["embeddedJsBuild"])
