@@ -47,6 +47,43 @@ class Mirror(unittest.TestCase):
             run.return_value.stdout = "200 512 0.3"
             self.assertIsNone(gitee.transfer(1234, url, 512))
 
+    @patch.object(gitee, "TOKEN", "example+/=&", create=True)
+    @patch.object(gitee.http.client, "HTTPSConnection")
+    def test_release_and_preview_use_authenticated_reads(self, connect):
+        conn = connect.return_value
+        response = conn.getresponse.return_value
+        for suffix, status in [("/tags/v3.7", 404), ("/123", 200)]:
+            response.status = status
+            response.read.return_value = b'{"id":123}'
+            result = gitee.gitee("GET", suffix)
+            self.assertEqual(result, None if status == 404 else {"id": 123})
+            connect.assert_called_with("gitee.com", timeout=180)
+            method, path, body, _ = conn.request.call_args.args
+            self.assertEqual(method, "GET")
+            self.assertEqual(path, f"/api/v5/repos/{gitee.TARGET}/releases{suffix}"
+                             "?access_token=example%2B%2F%3D%26")
+            self.assertIsNone(body)
+        self.assertEqual(conn.close.call_count, 2)
+
+    @patch.object(gitee, "TOKEN", "secret-example", create=True)
+    @patch.object(gitee.http.client, "HTTPSConnection")
+    def test_limit_is_not_a_missing_tag_and_errors_do_not_disclose_credentials(self, connect):
+        conn = connect.return_value
+        response = conn.getresponse.return_value
+        for status, body, limited in [
+            (403, b"403 Forbidden (Rate Limit Exceeded)", True),
+            (429, b"", True), (403, b"access denied", False), (302, b"", False)
+        ]:
+            response.status = status
+            response.read.return_value = body + b" secret-example"
+            with self.assertRaises(RuntimeError) as error:
+                gitee.mirror(self.release)
+            self.assertEqual(isinstance(error.exception, gitee.GiteeRateLimit), limited)
+            self.assertNotIn("secret-example", str(error.exception))
+            self.assertNotIn("access_token", str(error.exception))
+        self.assertEqual(conn.request.call_count, 4)
+        self.assertTrue(all(call.args[0] == "GET" for call in conn.request.call_args_list))
+
     def test_rank_and_failover(self):
         ports = [1000, 1001, 1002]
         asset = self.release["assets"][0]
