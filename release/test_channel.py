@@ -17,8 +17,26 @@ import run
 
 
 class Guards(unittest.TestCase):
+    def test_sdk_manager_is_resolved_from_sdk_root(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, ANDROID_HOME=tmp):
+            manager = Path(tmp) / "cmdline-tools/latest/bin/sdkmanager"
+            platform = Path(tmp) / "platforms/android-35/android.jar"
+            aapt = Path(tmp) / "build-tools/35.0.0/aapt"
+            for file in (manager, platform, aapt):
+                file.parent.mkdir(parents=True)
+            manager.touch()
+            platform.touch()
+            with patch.object(run.subprocess, "run", side_effect=lambda *args, **kwargs: aapt.touch()) as install:
+                run.ensure_sdk()
+                run.ensure_sdk()
+            install.assert_called_once_with([manager, "build-tools;35.0.0"], check=True)
+
     def test_build_uses_only_pinned_checkout_and_sdk(self):
         with TemporaryDirectory() as tmp, chdir(tmp), patch.dict(os.environ, ANDROID_HOME=tmp, MODE="check"):
+            for name in ("platforms/android-35/android.jar", "build-tools/35.0.0/aapt"):
+                file = Path(tmp) / name
+                file.parent.mkdir(parents=True)
+                file.touch()
             project = Path("client/android-native")
             unsigned = project / "app/build/outputs/apk/release/app-release-unsigned.apk"
             unsigned.parent.mkdir(parents=True)
@@ -30,7 +48,6 @@ class Guards(unittest.TestCase):
                   patch.object(run, "report")):
                 run.build(645)
             self.assertEqual(compile_client.call_args_list, [
-                call(["sdkmanager", "platforms;android-35", "build-tools;35.0.0"], check=True),
                 call(["./gradlew", "--no-daemon", "-PpilotBuild=645", ":app:testDebugUnitTest",
                       ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True),
                 call([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],

@@ -24,10 +24,23 @@ def output(key, value):
         print(f"{key}={value}", file=out)
 
 
+def ensure_sdk():
+    root = Path(env["ANDROID_HOME"])
+    required = {"platforms;android-35": root / "platforms/android-35/android.jar",
+                "build-tools;35.0.0": root / "build-tools/35.0.0/aapt"}
+    missing = [name for name, file in required.items() if not file.is_file()]
+    if not missing:
+        return
+    manager = root / "cmdline-tools/latest/bin/sdkmanager"
+    apk.require(manager.is_file(), "Missing Android command-line tools")
+    subprocess.run([manager, *missing], check=True)
+    apk.require(all(file.is_file() for file in required.values()), "Android SDK installation incomplete")
+
+
 def build(code):
     apk.require(code >= apk.FIRST_NATIVE, "Only native releases can be built")
     project = Path("client/android-native")
-    subprocess.run(["sdkmanager", "platforms;android-35", "build-tools;35.0.0"], check=True)
+    ensure_sdk()
     subprocess.run(["./gradlew", "--no-daemon", f"-PpilotBuild={code}", ":app:testDebugUnitTest",
                     ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True)
     subprocess.run([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],
