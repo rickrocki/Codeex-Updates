@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import socket
+import urllib.parse
 import urllib.request
 
 SOURCE = "rickrocki/Codeex-Updates"
@@ -20,6 +21,10 @@ TARGET = "sinsimito/codeex-updates"
 VERSION = r"([1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})"
 ANDROID = "codeex-update.json"
 WINDOWS = "pilot-windows.json"
+
+
+class GiteeRateLimit(RuntimeError):
+    pass
 
 
 def read_token():
@@ -37,10 +42,15 @@ def read_token():
 
 
 def gitee(method, path, data=None, file=None):
-    # Use the API origin directly. Never follow a redirect with write credentials.
+    # Keep the authenticated request on the fixed HTTPS origin. Do not log the
+    # query, follow redirects, or pass the credential to the download helpers.
     headers = {"User-Agent": "Pilot-Release", "Accept": "application/json"}
     body = None
-    if method != "GET":
+    endpoint = f"/api/v5/repos/{TARGET}/releases{path}"
+    if method == "GET":
+        # Gitee v5 uses the access_token parameter for release reads as well.
+        endpoint += "?" + urllib.parse.urlencode({"access_token": TOKEN})
+    else:
         token = TOKEN
         if file:
             boundary = secrets.token_hex(24)
@@ -54,10 +64,12 @@ def gitee(method, path, data=None, file=None):
             body = json.dumps(dict(data, access_token=token)).encode()
     conn = http.client.HTTPSConnection("gitee.com", timeout=180)
     try:
-        conn.request(method, f"/api/v5/repos/{TARGET}/releases{path}", body, headers)
+        conn.request(method, endpoint, body, headers)
         res = conn.getresponse()
         if res.status == 404 and method == "GET":
             return None
+        if res.status == 429 or (res.status == 403 and b"rate limit" in res.read(1024).lower()):
+            raise GiteeRateLimit(f"Gitee rate limit ({res.status}) on {method} {path}")
         if res.status not in (200, 201):
             raise RuntimeError(f"Gitee {method} {path} returned {res.status}")
         return json.loads(res.read())
@@ -275,6 +287,11 @@ if __name__ == "__main__":
     for release in json.loads(sys.stdin.read(2097152)):
         try:
             mirror(release)
+        except GiteeRateLimit as exc:
+            # The same quota applies to both platforms. Back off before
+            # querying the next release, even when the first is a preview.
+            print(release["tag_name"], str(exc), file=sys.stderr, flush=True)
+            sys.exit(75)
         except Exception as exc:
             print(release["tag_name"], "failed:", type(exc).__name__, flush=True)
             errors.append(exc)

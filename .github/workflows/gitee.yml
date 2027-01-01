@@ -60,7 +60,14 @@ jobs:
                 -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
                 -i "$dir/key" "pilot-sync@$SYNC_HOST" sync; then
               exit 0
+            else
+              status=$?
             fi
-            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 20))"; fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 20))
+              if [ "$status" -eq 75 ]; then delay=$((attempt * 120)); fi
+              echo "Retrying mirror in $delay seconds"
+              sleep "$delay"
+            fi
           done
           exit 1
