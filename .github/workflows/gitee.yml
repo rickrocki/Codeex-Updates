@@ -22,7 +22,9 @@ jobs:
     if: >-
       github.repository_id == '1506479516' &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.display_title, 'Codeex Android · release · ')))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

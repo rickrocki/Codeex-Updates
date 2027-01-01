@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check 仅演练，release 经批准后签名并公开发布'
+        description: 'check 构建并保留未签名 APK 一天，release 优先复用并经批准后发布'
         required: true
         type: choice
         options: [check, release]
@@ -37,6 +37,9 @@ env:
 jobs:
   plan:
     name: Verify latest APK and source revision
+    permissions: &inspect_permissions
+      contents: read
+      actions: read
     if: >-
       github.repository_id == '1506479516' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.run_attempt == 1 &&
@@ -46,6 +49,10 @@ jobs:
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       code: ${{ steps.plan.outputs.code }}
+      tree: ${{ steps.plan.outputs.tree }}
+      check_run: ${{ steps.plan.outputs.check_run }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      digest: ${{ steps.plan.outputs.digest }}
     steps:
       - &trusted
         name: Check out protected release tools
@@ -66,6 +73,7 @@ jobs:
   build:
     name: Compile unsigned Android client
     needs: plan
+    if: needs.plan.outputs.check_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -79,7 +87,12 @@ jobs:
           repository: rickrocki/Codeex
           ref: ${{ needs.plan.outputs.sha }}
           path: client
+          sparse-checkout: android-native
           persist-credentials: false
+      - name: Cache Gradle dependencies, wrapper and local build results
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
       - name: Compile and validate without signing credentials
         env:
           BUILD_CODE: ${{ needs.plan.outputs.code }}
@@ -87,15 +100,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C client rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C client rev-parse HEAD:android-native)" = "${{ needs.plan.outputs.tree }}"
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           python3 -I -B release/run.py build
       - id: upload
-        name: Hand off unsigned APK or check receipt
+        name: Hand off unsigned APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.mode == 'release' && 'codeex-unsigned' || 'codeex-check' }}
-          path: ${{ inputs.mode == 'release' && 'unsigned.apk' || 'check.txt' }}
+          name: codeex-unsigned
+          path: unsigned.apk
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -103,27 +117,43 @@ jobs:
   inspect:
     name: Verify handoff on a clean runner
     needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.build.result == 'success' ||
+       (needs.build.result == 'skipped' && needs.plan.outputs.check_run != '' && needs.plan.outputs.artifact != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions: &inspect_permissions
-      contents: read
-      actions: read
+    permissions: *inspect_permissions
     outputs:
       digest: ${{ steps.inspect.outputs.digest }}
+      artifact: ${{ needs.plan.outputs.artifact || needs.build.outputs.artifact }}
     steps:
       - *trusted
       - *sdk
       - id: inspect
-        env: &unsigned
+        env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+          ARTIFACT_ID: ${{ needs.plan.outputs.artifact || needs.build.outputs.artifact }}
           BUILD_CODE: ${{ needs.plan.outputs.code }}
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+          ANDROID_TREE: ${{ needs.plan.outputs.tree }}
+          CHECK_RUN: ${{ needs.plan.outputs.check_run }}
+          CHECK_DIGEST: ${{ needs.plan.outputs.digest }}
         run: python3 -I -B release/run.py inspect
+      - name: Record the independently verified APK
+        if: inputs.mode == 'check'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codeex-check
+          path: check.json
+          retention-days: 1
+          if-no-files-found: error
 
   sign:
     name: Approve and sign build ${{ needs.plan.outputs.code }}
-    needs: [plan, build, inspect]
+    needs: [plan, inspect]
     if: >-
+      !cancelled() && needs.inspect.result == 'success' &&
       inputs.mode == 'release' && inputs.distribution && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && needs.inspect.outputs.digest != ''
     environment:
@@ -142,7 +172,11 @@ jobs:
       - *trusted
       - *sdk
       - name: Recheck approved input and channel state
-        env: *unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.inspect.outputs.artifact }}
+          CHECK_RUN: ${{ needs.plan.outputs.check_run }}
+          CHECK_DIGEST: ${{ needs.plan.outputs.digest }}
         run: python3 -I -B release/run.py receive
       - name: Sign with the original Android identity
         env:
@@ -165,7 +199,7 @@ jobs:
   publish:
     name: Verify draft and publish Latest
     needs: [plan, sign]
-    if: inputs.mode == 'release' && inputs.distribution && needs.sign.result == 'success'
+    if: ${{ !cancelled() && inputs.mode == 'release' && inputs.distribution && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:

@@ -1,7 +1,7 @@
 """Trusted Actions entry points. Invoke with python3 -I -B from the repository root."""
+import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -41,7 +41,7 @@ def build(code):
     apk.require(code >= apk.FIRST_NATIVE, "Only native releases can be built")
     project = Path("client/android-native")
     ensure_sdk()
-    subprocess.run(["./gradlew", "--no-daemon", f"-PpilotBuild={code}", ":app:testDebugUnitTest",
+    subprocess.run(["./gradlew", "--no-daemon", "--build-cache", f"-PpilotBuild={code}", ":app:testDebugUnitTest",
                     ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True)
     subprocess.run([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],
                    cwd=project, check=True)
@@ -50,8 +50,6 @@ def build(code):
     with source.open("rb") as src, Path("unsigned.apk").open("xb") as dest:
         shutil.copyfileobj(src, dest)
     digest = apk.inspect(Path("unsigned.apk"), code, signed=False)
-    if env["MODE"] == "check":
-        Path("check.txt").write_text(f"{code} {digest}\n", encoding="ascii")
     report(f"Unsigned {apk.version(code)} ({code}) · SHA-256 \x60{digest}\x60")
 
 
@@ -64,6 +62,19 @@ def main(action):
         commit, code = channel.plan(verify_latest=True)
         output("sha", commit)
         output("code", code)
+        tree = channel.android_tree(commit)
+        output("tree", tree)
+        match = channel.find_check(tree, code) if env["MODE"] == "release" else None
+        if match:
+            run_id, check = match
+            output("check_run", run_id)
+            output("artifact", check["artifact"])
+            output("digest", check["digest"])
+            report(f"Reusing [check {run_id}](https://github.com/{channel.REPO}/actions/runs/{run_id}) "
+                   f"built from `{check['source']}` with Android tree `{tree}`.")
+        else:
+            report(f"Building Android tree `{tree}`.")
+
         report(f"### {apk.app_name(code)} {apk.version(code)} ({code}) · {env['MODE']}\n\n"
                f"[Reviewed source](https://github.com/{channel.SOURCE}/commit/{commit}) · \x60{commit}\x60\n\n"
                f"Latest {apk.version(code - 1)} verified against the original certificate.")
@@ -73,19 +84,21 @@ def main(action):
     if action == "build":
         build(code)
         return
-    if action == "inspect" and env["MODE"] == "check":
-        record = channel.receive("check").read_text(encoding="ascii")
-        apk.require(re.fullmatch(rf"{code} [0-9a-f]{{64}}\n", record), "Invalid build receipt")
-        report("Dry run complete. Only the build number and unsigned SHA-256 crossed runners.")
-        return
-    apk.require(env["MODE"] == "release", "No release operation allowed during a check")
     if action == "inspect":
         path = channel.receive("unsigned")
         digest = apk.inspect(path, code, signed=False)
         output("digest", digest)
-        report(f"### Approve only after reviewing {apk.version(code)} ({code})\n\n"
-               f"Source \x60{env['REQUESTED_SHA']}\x60\n\nUnsigned SHA-256 \x60{digest}\x60")
-    elif action == "receive":
+        if env["MODE"] == "check":
+            receipt = dict(code=code, source=env["SOURCE_SHA"], tree=env["ANDROID_TREE"],
+                           artifact=env["ARTIFACT_ID"], digest=digest)
+            Path("check.json").write_text(json.dumps(receipt), encoding="ascii")
+            report(f"Checked {apk.version(code)} ({code}) · unsigned SHA-256 `{digest}`")
+        else:
+            report(f"### Approve only after reviewing {apk.version(code)} ({code})\n\n"
+                   f"Source `{env['REQUESTED_SHA']}`\n\nUnsigned SHA-256 `{digest}`")
+        return
+    apk.require(env["MODE"] == "release", "No release operation allowed during a check")
+    if action == "receive":
         apk.require(channel.plan() == (env["REQUESTED_SHA"], code), "Review is stale")
         path = channel.receive("unsigned")
         apk.require(apk.sha(path) == env["APPROVED_DIGEST"], "Reviewed artifact changed")
