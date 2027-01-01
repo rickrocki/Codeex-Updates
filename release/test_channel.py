@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,21 +19,44 @@ import run
 class Guards(unittest.TestCase):
     def test_build_uses_only_pinned_checkout_and_sdk(self):
         with TemporaryDirectory() as tmp, chdir(tmp), patch.dict(os.environ, ANDROID_HOME=tmp, MODE="check"):
-            platform = Path(tmp) / "platforms/android-36/android.jar"
-            platform.parent.mkdir(parents=True)
-            platform.touch()
+            project = Path("client/android-native")
+            unsigned = project / "app/build/outputs/apk/release/app-release-unsigned.apk"
+            unsigned.parent.mkdir(parents=True)
+            unsigned.write_bytes(b"native")
             digest = "a" * 64
             with (patch.object(run.subprocess, "run") as compile_client,
                   patch.object(apk, "fetch", side_effect=AssertionError("Unexpected APK download")),
                   patch.object(apk, "inspect", return_value=digest) as inspect,
                   patch.object(run, "report")):
-                run.build(632)
-            compile_client.assert_called_once_with(
-                [sys.executable, "-B", "client/android/build_codeex.py", "--unsigned",
-                 "--build", "632", "--output", "unsigned.apk", "--fetch-tools",
-                 "--build-tools", apk.TOOLS, "--android-jar", platform], check=True)
-            inspect.assert_called_once_with(Path("unsigned.apk"), 632, signed=False)
-            self.assertEqual(Path("check.txt").read_text(), f"632 {digest}\n")
+                run.build(645)
+            self.assertEqual(compile_client.call_args_list, [
+                call(["sdkmanager", "platforms;android-35", "build-tools;35.0.0"], check=True),
+                call(["./gradlew", "--no-daemon", "-PpilotBuild=645", ":app:testDebugUnitTest",
+                      ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True),
+                call([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],
+                     cwd=project, check=True)])
+            inspect.assert_called_once_with(Path("unsigned.apk"), 645, signed=False)
+            self.assertEqual(Path("unsigned.apk").read_bytes(), b"native")
+            self.assertEqual(Path("check.txt").read_text(), f"645 {digest}\n")
+
+    def test_native_runtime(self):
+        good = {"classes.dex": b"dex\nLcom/dsh/mobile/MainActivity;rickrocki/Codeex-Updates",
+                "assets/licenses/NOTICE.txt": b"licenses"}
+        good.update({f"lib/{abi}/libandroidx.graphics.path.so": b"library" for abi in apk.NATIVE_ABIS})
+        def verify(entries):
+            with zipfile.ZipFile(io.BytesIO(), "w") as archive:
+                for name, value in entries.items():
+                    archive.writestr(name, value)
+                apk.native_contents(archive)
+        verify(good)
+        for entry in (apk.BUNDLE, "classes2.dex", "assets/main.js", "lib/x86/libhermes.so"):
+            with self.assertRaises(ValueError):
+                verify(good | {entry: b"extra"})
+        for entry in good:
+            with self.assertRaises(ValueError):
+                verify({k: v for k, v in good.items() if k != entry})
+        with self.assertRaises(ValueError):
+            verify(good | {"classes.dex": good["classes.dex"] + b"Lcom/facebook/react/"})
 
     def test_authorization(self):
         for uid, username in channel.PERMITTED.items():
@@ -58,6 +81,11 @@ class Guards(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apk.version(code)
         channel.check_tags([{"ref": "refs/tags/v1.0"}], 613)
+        channel.check_tags([{"ref": "refs/tags/v2.21"}], 645)
+        channel.check_tags([{"ref": "refs/tags/v3.0"}], 646)
+        for name in ("v3.0", "v3.1", "v2.22"):
+            with self.assertRaises(ValueError):
+                channel.check_tags([{"ref": "refs/tags/" + name}], 645)
         for name in ("v1.1", "v1.42"):
             with self.assertRaises(ValueError):
                 channel.check_tags([{"ref": "refs/tags/" + name}], 613)
@@ -67,6 +95,9 @@ class Guards(unittest.TestCase):
             (622, "v1.10", "Codeex", "Codeex-v1.10.apk"),
             (623, "v2.0", "Pilot", "Codeex-Pilot-v2.0.apk"),
             (624, "v2.1", "Pilot", "Codeex-Pilot-v2.1.apk"),
+            (644, "v2.21", "Pilot", "Codeex-Pilot-v2.21.apk"),
+            (645, "v3.0", "Pilot", "Codeex-Pilot-v3.0.apk"),
+            (646, "v3.1", "Pilot", "Codeex-Pilot-v3.1.apk"),
         ]:
             self.assertEqual(apk.version(code), tag)
             self.assertEqual(apk.app_name(code), label)
@@ -114,6 +145,8 @@ class Guards(unittest.TestCase):
     def test_pilot_draft(self):
         with TemporaryDirectory() as tmp, chdir(tmp):
             self.simulate(False, 623)
+        with TemporaryDirectory() as tmp, chdir(tmp):
+            self.simulate(False, 645)
 
     def simulate(self, corrupt, code=613):
         draft = {}

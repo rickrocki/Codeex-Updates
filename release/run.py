@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -24,13 +25,17 @@ def output(key, value):
 
 
 def build(code):
-    platform = Path(env["ANDROID_HOME"]) / "platforms/android-36/android.jar"
-    if not platform.is_file():
-        subprocess.run(["sdkmanager", "platforms;android-36"], check=True)
-    apk.require(platform.is_file(), "Missing Android SDK Platform 36")
-    subprocess.run([sys.executable, "-B", "client/android/build_codeex.py", "--unsigned",
-                    "--build", str(code), "--output", "unsigned.apk", "--fetch-tools",
-                    "--build-tools", apk.TOOLS, "--android-jar", platform], check=True)
+    apk.require(code >= apk.FIRST_NATIVE, "Only native releases can be built")
+    project = Path("client/android-native")
+    subprocess.run(["sdkmanager", "platforms;android-35", "build-tools;35.0.0"], check=True)
+    subprocess.run(["./gradlew", "--no-daemon", f"-PpilotBuild={code}", ":app:testDebugUnitTest",
+                    ":app:lintDebug", ":app:assembleRelease"], cwd=project, check=True)
+    subprocess.run([sys.executable, "-I", "-B", "verify.py", "--variant", "release", "--reports"],
+                   cwd=project, check=True)
+    source = project / "app/build/outputs/apk/release/app-release-unsigned.apk"
+    apk.require(source.is_file() and not source.is_symlink(), "Expected unsigned Gradle release")
+    with source.open("rb") as src, Path("unsigned.apk").open("xb") as dest:
+        shutil.copyfileobj(src, dest)
     digest = apk.inspect(Path("unsigned.apk"), code, signed=False)
     if env["MODE"] == "check":
         Path("check.txt").write_text(f"{code} {digest}\n", encoding="ascii")

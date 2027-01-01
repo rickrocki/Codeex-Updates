@@ -18,6 +18,8 @@ SIGNER_SHA = "2defad215d7ff52968a409cde528cdaef7918b115e276b8e3378ca7a178e4180"
 TOOLS = Path("sdk/android-37.0")
 EXE = ".exe" if os.name == "nt" else ""
 BUNDLE = "assets/index.android.bundle"
+FIRST_NATIVE = 645
+NATIVE_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 
 
 def require(value, reason):
@@ -32,6 +34,8 @@ def sha(path):
 
 def version(code):
     require(type(code) is int and 612 <= code < 2100000000, "Invalid Android version code")
+    if code >= FIRST_NATIVE:
+        return f"v3.{code - FIRST_NATIVE}"
     return f"v1.{code - 612}" if code < 623 else f"v2.{code - 623}"
 
 
@@ -86,6 +90,23 @@ def check_signature(output):
             and {fp.lower() for fp in fingerprints} == {PIN}, "Unexpected signing certificate")
 
 
+def native_contents(z):
+    names = z.namelist()
+    require(not any(n.lower().endswith((".bundle", ".js", ".jsbundle", ".hbc", ".smali", ".apk"))
+                    or n == "assets/dsh-build.json" for n in names), "Unexpected legacy app payload")
+    require({n for n in names if n.endswith(".so")} ==
+            {f"lib/{abi}/libandroidx.graphics.path.so" for abi in NATIVE_ABIS},
+            "Unexpected native libraries")
+    require({n for n in names if n.endswith(".dex")} == {"classes.dex"}, "Expected one DEX")
+    dex = z.read("classes.dex")
+    require(dex.startswith(b"dex\n") and b"Lcom/dsh/mobile/MainActivity;" in dex
+            and b"rickrocki/Codeex-Updates" in dex, "Missing native launcher or update channel")
+    require(not any(prefix in dex for prefix in (b"Lcom/facebook/react/", b"Lcom/facebook/hermes/",
+                                                b"Lexpo/modules/", b"Lio/flutter/")),
+            "Unexpected app runtime")
+    require("assets/licenses/NOTICE.txt" in names, "Missing notices")
+
+
 def inspect(path, code, signed):
     name = version(code)
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_APK,
@@ -102,20 +123,27 @@ def inspect(path, code, signed):
             require(not any(re.fullmatch(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))", i, re.I)
                             for i in z.namelist()), "JAR signature in unsigned input")
         require(z.testzip() is None, "ZIP CRC failure")
-        meta = json.loads(z.read("assets/dsh-build.json"))
-        require((meta["packageId"], meta["nativeBuild"], meta["versionName"], meta["embeddedJsBuild"])
-                == (PACKAGE, code, name, code)
-                and meta["embeddedJsSha256"] == hashlib.sha256(z.read(BUNDLE)).hexdigest(),
-                "Embedded build metadata mismatch")
-        require(b"rickrocki/Codeex-Updates" in z.read("classes3.dex"), "Missing default update channel")
+        if code >= FIRST_NATIVE:
+            native_contents(z)
+        else:
+            meta = json.loads(z.read("assets/dsh-build.json"))
+            require((meta["packageId"], meta["nativeBuild"], meta["versionName"], meta["embeddedJsBuild"])
+                    == (PACKAGE, code, name, code)
+                    and meta["embeddedJsSha256"] == hashlib.sha256(z.read(BUNDLE)).hexdigest(),
+                    "Embedded build metadata mismatch")
+            require(b"rickrocki/Codeex-Updates" in z.read("classes3.dex"), "Missing default update channel")
     tool(TOOLS / ("zipalign" + EXE), "-c", "-P", "16", "4", path)
     report = tool(TOOLS / ("aapt2" + EXE), "dump", "badging", path).splitlines()
     identity = f"package: name='{PACKAGE}' versionCode='{code}' versionName='{name}'"
     require(len([line for line in report if line.startswith("package:")]) == 1
             and (report[0] + " ").startswith(identity + " ") and "versionCodeMajor=" not in report[0],
             "Package name, version or build number mismatch")
-    require({f"application-label:'{app_name(code)}'", "minSdkVersion:'24'", "targetSdkVersion:'37'",
-             "native-code: 'arm64-v8a'"}.issubset(report)
+    abis, sdk_level = (NATIVE_ABIS, 35) if code >= FIRST_NATIVE else (("arm64-v8a",), 37)
+    if code >= FIRST_NATIVE:
+        require(any(line.startswith("launchable-activity: name='com.dsh.mobile.MainActivity' ")
+                    for line in report), "Unexpected launcher")
+    require({f"application-label:'{app_name(code)}'", "minSdkVersion:'24'", f"targetSdkVersion:'{sdk_level}'",
+             "native-code: " + " ".join(f"'{abi}'" for abi in abis)}.issubset(report)
             and not any(line.startswith("application-debuggable") for line in report),
             "Unexpected Android compatibility or debug flags")
     digest = sha(path)
